@@ -10,13 +10,16 @@ import { z } from "zod";
 
 import { SERVER_NAME, SERVER_VERSION, type Deps } from "./deps.js";
 import { ToolError } from "./files.js";
-import { bountiesRead, bundleHash, bundleVerify, certificateRead, certificateVerify, compareClaims, draft, literatureSearch, paperIntake, validateManifest, type Output } from "./tools.js";
+import { bountiesRead, bundleHash, bundleVerify, certificateRead, certificateVerify, compareClaims, draft, drugLikenessCheck, kitBuild, literatureSearch, paperIntake, structureLookup, validateManifest, type Output } from "./tools.js";
+import { ScienceError } from "./science.js";
 
 export { SERVER_NAME, SERVER_VERSION };
 
 const INSTRUCTIONS = `Huygena tools for replicating computational papers.
 Typical flow: paper_intake (is this paper re-runnable?) -> draft_manifest (manifest skeleton) -> the user fills in claims, container digest and data hashes -> validate_manifest until it passes.
 After a re-run: compare_claims (verdicts from one or two nodes' results), hash_bundle / verify_bundle (evidence folder), verify_certificate (re-check a certificate, with onchain: true also against its on-chain record).
+Re-run it yourself: reproduction_kit turns a passing manifest into rerun.sh plus files (returned, not written).
+Research, read-only: check_drug_likeness (PubChem properties vs Lipinski and Veber) and lookup_structure (AlphaFold DB model by UniProt accession or gene, with pLDDT confidence).
 On-chain, read-only: read_bounties (USDG bounties in HuygenaEscrow, all, per paper or one by id) and read_certificate (a record in HuygenaCertificates by run id). Both contracts are live on Robinhood Chain (chain id 4663).
 Verdicts: Replicated, Partially replicated, Failed, Could not run. Failed means not reproduced with the published code and data, never fraud.
 In progress: GPU TEE runs and confirmation nodes. No tool here posts a bounty, starts a run, signs anything or spends money.
@@ -35,6 +38,7 @@ function ok(out: Output): CallToolResult {
 
 function errorCode(e: unknown): string {
   if (e instanceof ToolError || e instanceof IntakeError) return e.code;
+  if (e instanceof ScienceError) return e.status;
   if (e instanceof CompareError) return "compare_failed";
   if (e instanceof DocumentParseError) return "parse_error";
   if (e instanceof BundlePathError) return "invalid_bundle_path";
@@ -280,6 +284,50 @@ export function createServer(deps: Deps): McpServer {
       annotations: { title: "Read a certificate on-chain", ...READ_WEB },
     },
     async (args) => run(deps, "read_certificate", () => certificateRead(deps, args)),
+  );
+
+  server.registerTool(
+    "reproduction_kit",
+    {
+      title: "Build a re-run kit",
+      description:
+        "Turns a run manifest into a re-run kit: rerun.sh (fetches the code at the pinned commit, pulls the container by digest, checks every dataset's SHA-256, runs env.command with the seeds, compares the values with the paper), the manifest, a results template and a README. Returns the file contents; it writes nothing and runs nothing. A manifest with lint errors gets no kit. Every manifest value is single-quoted in the script.",
+      inputSchema: {
+        manifest: z.string().min(1).max(5_000_000).describe(DOC("The run manifest")),
+      },
+      annotations: { title: "Build a re-run kit", ...READ_LOCAL },
+    },
+    async (args) => run(deps, "reproduction_kit", () => kitBuild(deps, args)),
+  );
+
+  server.registerTool(
+    "check_drug_likeness",
+    {
+      title: "Check drug-likeness of a compound",
+      description:
+        "Looks a compound up in PubChem by name, CID or SMILES and checks its computed properties against Lipinski's rule of five (molecular weight, XLogP, H-bond donors and acceptors; one violation allowed) and Veber's rules (rotatable bonds, polar surface area). Returns each value with its limit. A screen for oral absorption, not a toxicity or efficacy prediction.",
+      inputSchema: {
+        compound: z.string().min(1).max(1000).describe("Compound name (imatinib), PubChem CID (5291) or SMILES (CC(=O)OC1=CC=CC=C1C(=O)O)."),
+      },
+      annotations: { title: "Check drug-likeness of a compound", ...READ_WEB },
+    },
+    async (args) => run(deps, "check_drug_likeness", () => drugLikenessCheck(deps, args)),
+  );
+
+  server.registerTool(
+    "lookup_structure",
+    {
+      title: "Look up a predicted protein structure",
+      description:
+        "Finds the AlphaFold DB model for a protein by UniProt accession (P00533) or gene symbol (EGFR; human unless organism is set): mean pLDDT, the share of residues per confidence band, regions of 10+ residues with pLDDT below 50, and links to the PDB and mmCIF files. A published prediction, not an experimental structure and not a run by Huygena.",
+      inputSchema: {
+        query: z.string().min(1).max(60).describe("UniProt accession or gene symbol."),
+        organism: z.number().int().positive().optional().describe("NCBI taxonomy id for a gene symbol. Default 9606 (human)."),
+        per_residue: z.boolean().optional().describe("Also return the per-residue pLDDT array. Default false."),
+      },
+      annotations: { title: "Look up a predicted protein structure", ...READ_WEB },
+    },
+    async (args) => run(deps, "lookup_structure", () => structureLookup(deps, args)),
   );
 
   // ---------- resources ----------

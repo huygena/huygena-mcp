@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.7.0 · 2026-12-01
+
+Re-run kits and two research lookups. Still read-only: no tool writes a file, signs, posts, funds or spends.
+
+- New tool `reproduction_kit`: turns a passing manifest into `rerun.sh`, the manifest, `results.template.json` and a README (huygena-verify `rerunKit`). The script fetches the code at the pinned commit, pulls the container by digest, checks each dataset's SHA-256, runs the command with the seeds and compares the values with the paper. A manifest with lint errors gets no kit.
+- New tool `check_drug_likeness`: PubChem properties by name, CID or SMILES, checked against Lipinski's rule of five and Veber's rules.
+- New tool `lookup_structure`: the AlphaFold DB model for a UniProt accession or gene symbol, with mean pLDDT, confidence bands and low-confidence regions. A published prediction, not a Huygena run.
+- `huygena-verify` v0.4.0.
+
 ## v0.6.0 · 2026-11-28
 
 Reads Huygena's live contracts on Robinhood Chain. Still read-only: no tool signs, posts, funds or spends.

@@ -7,7 +7,7 @@ huygena-mcp puts the two open-source Huygena libraries behind the [Model Context
 - [huygena-intake](https://github.com/huygena/huygena-intake) turns a DOI, arXiv, bioRxiv or PubMed ID into a replication brief. It covers the paper's own code (checked on GitHub), its data, its license and a readiness verdict with reasons.
 - [huygena-verify](https://github.com/huygena/huygena-verify) lints run manifests, hashes evidence folders, computes per-claim verdicts and re-checks certificates offline, and reads Huygena's live contracts on Robinhood Chain.
 
-Paper lookups use public APIs with no keys. On-chain reads use plain JSON-RPC with no key and no wallet. All other tools run locally. The server never writes files, signs anything, posts a bounty, starts a run or spends money.
+Paper lookups use public APIs with no keys. On-chain reads use plain JSON-RPC with no key and no wallet. Research lookups read PubChem, UniProt and AlphaFold DB, also with no keys. All other tools run locally. The server never writes files, signs anything, posts a bounty, starts a run or spends money.
 
 ## Tools
 
@@ -23,6 +23,9 @@ Paper lookups use public APIs with no keys. On-chain reads use plain JSON-RPC wi
 | `verify_certificate` | `certificate`, `manifest?`, `bundle_path?`, `ignore?`, `onchain?` | Each check as `pass`, `fail`, `skipped` or `planned`. With `onchain: true`, the certificate is compared with its record in HuygenaCertificates | none, or Robinhood Chain RPC with `onchain` |
 | `read_bounties` | `id?`, `paper?`, `limit?` | USDG bounties in HuygenaEscrow: status, USDG escrowed, deadline, fee and confirmer share fixed at creation, settling certificate. One by id, per paper, or the newest | Robinhood Chain RPC |
 | `read_certificate` | `run_id` | One certificate from HuygenaCertificates: paper key, bounty, manifest hash, bundle root, attestation hashes, both nodes, one verdict per claim, evidence link, publication time | Robinhood Chain RPC |
+| `reproduction_kit` | `manifest` | A re-run kit for a passing manifest: `rerun.sh` (code at the pinned commit, container by digest, every dataset checked by SHA-256, the command with its seeds, then `compare`), the manifest, a results template and a README. Returned as file contents; nothing is written or run | none |
+| `check_drug_likeness` | `compound` (name, CID or SMILES) | PubChem computed properties checked against Lipinski's rule of five (one violation allowed) and Veber's rules, each value with its limit | PubChem |
+| `lookup_structure` | `query` (UniProt accession or gene), `organism?`, `per_residue?` | The AlphaFold DB model: mean pLDDT, share of residues per confidence band, regions of 10+ residues below pLDDT 50, PDB and mmCIF links | UniProt, AlphaFold DB |
 
 Notes on the inputs:
 

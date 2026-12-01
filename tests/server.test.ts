@@ -13,20 +13,23 @@ const MANIFEST_HASH = "sha256:3183bd7cd87ba9fcafeed9723ab55255e3d07bcf4b76be55c1
 const BUNDLE_ROOT = "sha256:f4f9b720e599b451270cf55acf8ce794854e86878e7841d674d047a8a2d8dc4d";
 
 const TOOLS = [
+  "check_drug_likeness",
   "compare_claims",
   "draft_manifest",
   "hash_bundle",
   "literature_search",
+  "lookup_structure",
   "paper_intake",
   "read_bounties",
   "read_certificate",
+  "reproduction_kit",
   "validate_manifest",
   "verify_bundle",
   "verify_certificate",
 ];
 
 describe("server surface", () => {
-  it("lists the ten tools, each with a description and described parameters", async () => {
+  it("lists the thirteen tools, each with a description and described parameters", async () => {
     const { client } = await connect(testDeps());
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(TOOLS);
@@ -422,5 +425,76 @@ describe("on-chain reads", () => {
     const r = await call("read_bounties", {});
     expect(r.isError).toBe(true);
     expect(text(r)).toMatch(/^rpc_error: could not read Robinhood Chain: RPC answered HTTP 502/);
+  });
+});
+
+describe("re-run kit and research lookups", () => {
+  const IMATINIB = JSON.stringify({ PropertyTable: { Properties: [{ CID: 5291, Title: "Imatinib", MolecularFormula: "C29H31N7O", MolecularWeight: "493.6", XLogP: 3.5, HBondDonorCount: 2, HBondAcceptorCount: 7, TPSA: 86.3, RotatableBondCount: 7, SMILES: "CC1=C(C=C(C=C1)NC(=O)C2=CC=C(C=C2)CN3CCN(CC3)C)NC4=NC=CC(=N4)C5=CN=CC=C5" }] } });
+  const CYCLOSPORIN = JSON.stringify({ PropertyTable: { Properties: [{ CID: 5284373, Title: "Cyclosporin A", MolecularWeight: "1202.6", XLogP: 7.5, HBondDonorCount: 5, HBondAcceptorCount: 12, TPSA: 279, RotatableBondCount: 15 }] } });
+
+  it("reproduction_kit returns rerun.sh pinned to the manifest", async () => {
+    const { call } = await connect(testDeps());
+    const r = await call("reproduction_kit", { manifest: example("manifest.yaml") });
+    expect(text(r)).toMatch(/^PASS  re-run kit for sha256:3183bd7c/);
+    expect(text(r)).toContain("checkout -q 363f38da5807127e85f8885bc0172d9cf35b032c");
+    expect(data(r).files.map((f: { path: string }) => f.path)).toEqual(["rerun.sh", "manifest.yaml", "results.template.json", "README.md"]);
+  });
+
+  it("reproduction_kit refuses a manifest pinned by tag", async () => {
+    const { call } = await connect(testDeps());
+    const bad = example("manifest.yaml").replace(/container: ".*"/, 'container: "python:3.11-slim"');
+    const r = await call("reproduction_kit", { manifest: bad });
+    expect(text(r)).toMatch(/^FAIL  no kit: 1 lint error/);
+    expect(data(r).files).toEqual([]);
+  });
+
+  it("check_drug_likeness passes imatinib on Lipinski and Veber", async () => {
+    const { fetch, calls } = fakeFetch([{ match: /pubchem.*\/name\/imatinib\//, body: IMATINIB }]);
+    const { call } = await connect({ ...testDeps(), fetch });
+    const r = await call("check_drug_likeness", { compound: "imatinib" });
+    expect(text(r)).toMatch(/Imatinib · PubChem CID 5291/);
+    expect(text(r)).toMatch(/Lipinski rule of five: PASS \(0 violations/);
+    expect(data(r).veber.pass).toBe(true);
+    expect(calls[0]!.headers["User-Agent"]).toMatch(/^huygena-mcp\//);
+  });
+
+  it("check_drug_likeness names each broken rule", async () => {
+    const { fetch } = fakeFetch([{ match: /pubchem.*\/cid\/5284373\//, body: CYCLOSPORIN }]);
+    const { call } = await connect({ ...testDeps(), fetch });
+    const r = await call("check_drug_likeness", { compound: "5284373" });
+    expect(data(r).matchedBy).toBe("cid");
+    expect(data(r).lipinski.violations).toBe(3);
+    expect(text(r)).toMatch(/Lipinski rule of five: FAIL/);
+    expect(text(r)).toMatch(/FAIL  Rotatable bonds/);
+  });
+
+  it("check_drug_likeness reports an unknown compound", async () => {
+    const { fetch } = fakeFetch([]);
+    const { call } = await connect({ ...testDeps(), fetch });
+    const r = await call("check_drug_likeness", { compound: "notacompound" });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toMatch(/^not_found: PubChem has no compound/);
+  });
+
+  it("lookup_structure resolves a gene and summarises pLDDT", async () => {
+    const plddt = [...Array(30).fill(95), ...Array(12).fill(30), ...Array(8).fill(80)];
+    const { fetch } = fakeFetch([
+      { match: /rest\.uniprot\.org/, body: JSON.stringify({ results: [{ primaryAccession: "P00533" }] }) },
+      { match: /api\/prediction\/P00533/, body: JSON.stringify([{ entryId: "AF-P00533-F1", uniprotAccession: "P00533", gene: "EGFR", uniprotDescription: "Epidermal growth factor receptor", organismScientificName: "Homo sapiens", uniprotStart: 1, uniprotEnd: 50, latestVersion: 6, modelCreatedDate: "2025-08-01T00:00:00Z", globalMetricValue: 75.94, fractionPlddtVeryHigh: 0.6, fractionPlddtConfident: 0.16, fractionPlddtLow: 0, fractionPlddtVeryLow: 0.24, pdbUrl: "https://alphafold.ebi.ac.uk/files/AF-P00533-F1-model_v6.pdb", cifUrl: "https://alphafold.ebi.ac.uk/files/AF-P00533-F1-model_v6.cif", plddtDocUrl: "https://alphafold.ebi.ac.uk/files/AF-P00533-F1-confidence_v6.json", toolUsed: "AlphaFold Monomer v2.0 pipeline" }]) },
+      { match: /confidence_v6\.json/, body: JSON.stringify({ confidenceScore: plddt }) },
+    ]);
+    const { call } = await connect({ ...testDeps(), fetch });
+    const r = await call("lookup_structure", { query: "EGFR" });
+    expect(text(r)).toMatch(/Epidermal growth factor receptor \(EGFR\) · UniProt P00533/);
+    expect(text(r)).toMatch(/mean pLDDT 75.94 · very high 60%/);
+    expect(text(r)).toMatch(/low-confidence regions \(pLDDT < 50, 10\+ residues\): 31-42/);
+    expect(text(r)).toMatch(/not an experimental structure, and not a run by Huygena/);
+    expect(data(r).plddt).toBeUndefined();
+  });
+
+  it("lookup_structure rejects input that is not an accession or a gene symbol", async () => {
+    const { call } = await connect(testDeps());
+    const r = await call("lookup_structure", { query: "EGFR; drop" });
+    expect(text(r)).toMatch(/^bad_input:/);
   });
 });

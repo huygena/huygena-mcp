@@ -14,6 +14,7 @@ import {
   readBounty,
   readCertificate,
   runKey,
+  rerunKit,
   ROBINHOOD_CHAIN,
   OnchainError,
   type OnchainOptions,
@@ -23,7 +24,8 @@ import {
   type NodeResults,
 } from "huygena-verify";
 
-import type { Deps } from "./deps.js";
+import { USER_AGENT, type Deps } from "./deps.js";
+import { drugLikeness, structure, type Rule } from "./science.js";
 import { draftManifest } from "./draft.js";
 import { dirInRoot, docText, ToolError } from "./files.js";
 
@@ -297,6 +299,71 @@ export async function certificateRead(deps: Deps, a: { run_id: string }): Promis
     `Read from ${where}. To check the files against it, call verify_certificate with onchain: true.`,
   ];
   return { summary: lines.join("\n"), data: { registry: ROBINHOOD_CHAIN.certificates, runId: key, found: true, certificate: c } };
+}
+
+// ---------- check_drug_likeness ----------
+
+const fmtVal = (v: number | null) => (v === null ? "no value" : String(Math.round(v * 100) / 100));
+const ruleLine = (r: Rule) => `  ${r.pass === null ? "n/a " : r.pass ? "pass" : "FAIL"}  ${r.rule.padEnd(19)} ${fmtVal(r.value).padStart(8)}  (${r.limit})`;
+
+export async function drugLikenessCheck(deps: Deps, a: { compound: string }): Promise<Output> {
+  const d = await drugLikeness(a.compound, { fetch: deps.fetch, userAgent: USER_AGENT });
+  const lines = [
+    `${d.name} · PubChem CID ${d.cid}${d.formula ? ` · ${d.formula}` : ""} (matched by ${d.matchedBy})`,
+    `Lipinski rule of five: ${d.lipinski.pass ? "PASS" : "FAIL"} (${plural(d.lipinski.violations, "violation")}; one is allowed)`,
+    ...d.lipinski.rules.map(ruleLine),
+    `Veber: ${d.veber.pass ? "PASS" : "FAIL"}`,
+    ...d.veber.rules.map(ruleLine),
+    `Source: ${d.source.url}. Computed properties from PubChem. Drug-likeness rules are a screen for oral absorption, not a toxicity or efficacy prediction.`,
+  ];
+  return { summary: lines.join("\n"), data: d as unknown as Record<string, unknown> };
+}
+
+// ---------- lookup_structure ----------
+
+const pct = (x: number) => `${Math.round(x * 100)}%`;
+
+export async function structureLookup(deps: Deps, a: { query: string; organism?: number; per_residue?: boolean }): Promise<Output> {
+  const s = await structure(a.query, { fetch: deps.fetch, userAgent: USER_AGENT, organism: a.organism });
+  const lines = [
+    `${s.protein ?? s.accession}${s.gene ? ` (${s.gene})` : ""} · UniProt ${s.accession}${s.organism ? ` · ${s.organism}` : ""} · ${s.length} residues`,
+    `AlphaFold DB ${s.entryId}${s.modelVersion ? ` v${s.modelVersion}` : ""}${s.modelCreated ? `, model of ${s.modelCreated}` : ""}`,
+    `mean pLDDT ${s.meanPlddt ?? "n/a"}${s.bands ? ` · very high ${pct(s.bands.veryHigh)} · confident ${pct(s.bands.confident)} · low ${pct(s.bands.low)} · very low ${pct(s.bands.veryLow)}` : ""}`,
+    s.lowConfidenceRegions.length
+      ? `low-confidence regions (pLDDT < 50, 10+ residues): ${s.lowConfidenceRegions.map((r) => `${r.start}-${r.end}`).join(", ")}`
+      : s.plddt
+        ? "no run of 10+ residues below pLDDT 50"
+        : "per-residue confidence not available",
+    `files: ${[s.files.pdb, s.files.cif].filter(Boolean).join(" · ")}`,
+    `page: ${s.page}`,
+    "This is a prediction published by AlphaFold DB (Google DeepMind, EMBL-EBI), not an experimental structure, and not a run by Huygena.",
+  ];
+  const data = { ...s, plddt: a.per_residue ? s.plddt : undefined };
+  return { summary: lines.join("\n"), data: data as unknown as Record<string, unknown> };
+}
+
+// ---------- rerun_kit ----------
+
+export async function kitBuild(deps: Deps, a: { manifest: string }): Promise<Output> {
+  const { text, file } = await docText(deps.root, a.manifest);
+  const kit = await rerunKit(text, { verifyRef: "github:huygena/huygena-verify#v0.4.0" });
+  if (!kit.ok) {
+    const errs = kit.findings.filter((f) => f.severity === "error");
+    return {
+      summary: [`FAIL  no kit: ${plural(errs.length, "lint error")}. A kit from an unpinned manifest would not re-run the same thing.`, ...(file ? [`file  ${file}`] : []), "", ...findingLines(errs)].join("\n"),
+      data: { ok: false, manifest_hash: kit.manifestHash, findings: kit.findings, files: [] },
+    };
+  }
+  const sh = kit.files.find((f) => f.path === "rerun.sh")!;
+  return {
+    summary: [
+      `PASS  re-run kit for ${kit.manifestHash}: ${kit.files.map((f) => f.path).join(", ")}`,
+      "Save the files in one folder and run ./rerun.sh (git, Docker and a GPU runtime). Nothing was written or run by this tool.",
+      "",
+      sh.content,
+    ].join("\n"),
+    data: { ok: true, manifest_hash: kit.manifestHash, findings: kit.findings, files: kit.files },
+  };
 }
 
 // ---------- draft_manifest ----------
